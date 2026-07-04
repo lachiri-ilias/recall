@@ -163,3 +163,85 @@ impl History {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::thread;
+
+    fn add_text(h: &History, content: &str) {
+        h.add(content.to_string(), "text/plain".to_string(), None, None, None);
+    }
+
+    // Hammer every locking method from many threads at once. With `app` left as
+    // None, save_to_disk/emit are no-ops, so this exercises purely the lock
+    // ordering. If any lock-ordering regression is reintroduced (holding two of
+    // items/max_item/app at once in conflicting orders), this test deadlocks and
+    // the suite hangs — which is exactly what we want to catch.
+    #[test]
+    fn concurrent_access_does_not_deadlock() {
+        let history = Arc::new(History::new());
+        let mut handles = Vec::new();
+
+        for t in 0..8 {
+            let h = Arc::clone(&history);
+            handles.push(thread::spawn(move || {
+                for i in 0..500 {
+                    add_text(&h, &format!("item-{t}-{i}"));
+                    let _ = h.get_all();
+                    h.set_max_item(100 + (i % 50));
+                    if i % 7 == 0 {
+                        h.remove_by_content(&format!("item-{t}-{i}"));
+                    }
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+
+        // max_item was last set within [100, 149]; history must respect it.
+        assert!(history.get_all().len() <= 149);
+    }
+
+    #[test]
+    fn add_dedupes_consecutive_identical_content() {
+        let history = History::new();
+        add_text(&history, "same");
+        add_text(&history, "same");
+        assert_eq!(history.get_all().len(), 1);
+
+        add_text(&history, "different");
+        assert_eq!(history.get_all().len(), 2);
+        // Most recent is at the front.
+        assert_eq!(history.get_all()[0].content, "different");
+    }
+
+    #[test]
+    fn set_max_item_truncates_existing_history() {
+        let history = History::new();
+        for i in 0..10 {
+            add_text(&history, &format!("item-{i}"));
+        }
+        assert_eq!(history.get_all().len(), 10);
+
+        history.set_max_item(3);
+        assert_eq!(history.get_all().len(), 3);
+    }
+
+    #[test]
+    fn promote_item_moves_it_to_front() {
+        let history = History::new();
+        for i in 0..3 {
+            add_text(&history, &format!("item-{i}"));
+        }
+        // Oldest entry is the last one; promote it to the front.
+        let oldest = history.get_all().last().unwrap().clone();
+        let promoted = history.promote_item(oldest.id).expect("item should exist");
+        assert_eq!(promoted.id, oldest.id);
+        assert_eq!(history.get_all()[0].id, oldest.id);
+        assert_eq!(history.get_all().len(), 3);
+    }
+}

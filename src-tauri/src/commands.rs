@@ -155,3 +155,32 @@ pub fn update_settings(app: tauri::AppHandle, s: settings::Settings) -> Result<(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{is_self_write, mark_self_write, LAST_SELF_WRITE};
+
+    // Uses the global LAST_SELF_WRITE, so keep the assertions in one test to
+    // avoid cross-test interference from parallel execution.
+    #[test]
+    fn self_write_dedup_matches_content_and_is_consumed_once() {
+        // Reset shared state.
+        *LAST_SELF_WRITE.lock().unwrap() = None;
+
+        // Nothing marked yet: an incoming change is not ours.
+        assert!(!is_self_write("hello"));
+
+        // After marking our write, the matching change is recognised as ours...
+        mark_self_write("hello".to_string());
+        assert!(is_self_write("hello"));
+        // ...and only once — the record is consumed, so a later identical
+        // external copy is kept.
+        assert!(!is_self_write("hello"));
+
+        // A different content never matches our pending write.
+        mark_self_write("ours".to_string());
+        assert!(!is_self_write("someone else"));
+        // Our real write still matches afterwards.
+        assert!(is_self_write("ours"));
+    }
+}
