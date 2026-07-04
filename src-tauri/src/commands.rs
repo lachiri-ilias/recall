@@ -2,7 +2,7 @@ use crate::history::History;
 use crate::models;
 use crate::settings;
 use base64::Engine;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
@@ -12,10 +12,36 @@ lazy_static::lazy_static! {
     pub static ref HISTORY: History = History::new();
 }
 
-/// Set to true right before we write to the clipboard ourselves (paste_item),
-/// so the clipboard watcher can skip the change we just caused instead of
-/// re-adding it as a new history entry (which caused duplicated rows).
-pub static IGNORE_NEXT_CLIPBOARD: AtomicBool = AtomicBool::new(false);
+lazy_static::lazy_static! {
+    /// Holds the exact text we last wrote to the clipboard ourselves (in
+    /// paste_item). The clipboard watcher compares each incoming change against
+    /// it and skips the one it matches, so re-pasting an item doesn't re-add it
+    /// as a duplicate history entry.
+    ///
+    /// We match on content rather than a plain "ignore next" boolean flag: a
+    /// real external clipboard change racing in between our store and our write
+    /// would consume a boolean flag (dropping a legitimate entry and letting the
+    /// duplicate back in). Comparing content is immune to that race.
+    pub static ref LAST_SELF_WRITE: Mutex<Option<String>> = Mutex::new(None);
+}
+
+/// Record `content` as our own upcoming clipboard write, so the watcher can
+/// recognise and skip the resulting change instead of re-adding it.
+pub fn mark_self_write(content: String) {
+    *LAST_SELF_WRITE.lock().unwrap_or_else(|e| e.into_inner()) = Some(content);
+}
+
+/// If `content` matches what we last wrote ourselves, consume the record and
+/// return true (the caller should skip this change). Otherwise return false.
+pub fn is_self_write(content: &str) -> bool {
+    let mut guard = LAST_SELF_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_deref() == Some(content) {
+        *guard = None;
+        true
+    } else {
+        false
+    }
+}
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_history() -> Vec<models::ClipboardItem> {
@@ -25,9 +51,11 @@ pub fn get_history() -> Vec<models::ClipboardItem> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn paste_item(id: Uuid) -> Result<(), String> {
     let item = HISTORY.promote_item(id).ok_or("Item not found")?;
-    // We are about to write to the clipboard ourselves; tell the watcher to
-    // ignore the resulting change so it doesn't re-add a duplicate entry.
-    IGNORE_NEXT_CLIPBOARD.store(true, Ordering::SeqCst);
+    // We are about to write to the clipboard ourselves; record the content the
+    // watcher will detect (item.content is the "[image WxH]" tag for images and
+    // the raw text otherwise) so it skips the resulting change instead of
+    // re-adding a duplicate entry.
+    mark_self_write(item.content.clone());
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     if item.content_type.starts_with("image") {
         if let (Some(b64), Some(w), Some(h)) =
@@ -70,6 +98,12 @@ pub fn hide_window(window: tauri::Window) -> Option<()> {
 /// The fix is to present the underlying GTK window with a *real* X11 server
 /// timestamp obtained via `gdk_x11_get_server_time()`. Mutter accepts that as a
 /// legitimate, recent activation and actually gives the window keyboard focus.
+///
+/// Wayland: the GDK window is not an `X11Window`, so the downcast below fails
+/// and we fall back to `present_with_time(0)` — same as plain `set_focus()`.
+/// Focus is therefore not guaranteed on Wayland; doing it properly there needs
+/// the `xdg-activation` protocol (an activation token passed from the event
+/// that triggered the show). Left for a dedicated change.
 pub fn show_and_focus<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let _ = window.unminimize();
     let _ = window.show();
@@ -81,7 +115,7 @@ pub fn show_and_focus<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
         use gtk::prelude::{GtkWindowExt, WidgetExt};
         if let Ok(gtk_window) = window.gtk_window() {
             // Fetch a valid X11 server timestamp from the window's own GDK
-            // window; fall back to 0 (CurrentTime) on non-X11 backends.
+            // window; fall back to 0 (CurrentTime) on non-X11 backends (Wayland).
             let time = gtk_window
                 .window()
                 .and_then(|gdk_window| gdk_window.downcast::<gdkx11::X11Window>().ok())

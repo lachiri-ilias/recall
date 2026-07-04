@@ -1,8 +1,7 @@
-use crate::commands::{HISTORY, IGNORE_NEXT_CLIPBOARD};
+use crate::commands::{is_self_write, HISTORY};
 use arboard::Clipboard;
 use base64::Engine;
 use clipboard_master::{CallbackResult, ClipboardHandler, Master};
-use std::sync::atomic::Ordering;
 use std::{io, thread};
 
 pub struct Handler {
@@ -40,16 +39,12 @@ impl Handler {
 
 impl ClipboardHandler for Handler {
     fn on_clipboard_change(&mut self) -> CallbackResult {
-        // If this change was caused by our own paste_item write, skip it so we
-        // don't re-add the pasted item as a duplicate history entry.
-        if IGNORE_NEXT_CLIPBOARD.swap(false, Ordering::SeqCst) {
-            return CallbackResult::Next;
-        }
-
         // First try image
         if let Ok(img) = self.clipboard.get_image() {
             let content = format!("[image {}x{}]", img.width, img.height);
-            if !content.is_empty() {
+            // Skip the change if it's the write we just made ourselves in
+            // paste_item, so we don't re-add the pasted item as a duplicate.
+            if !content.is_empty() && !is_self_write(&content) {
                 let image_base64 =
                     Some(base64::engine::general_purpose::STANDARD.encode(&img.bytes));
                 HISTORY.remove_by_content(&content);
@@ -66,7 +61,7 @@ impl ClipboardHandler for Handler {
 
         // Fallback to text
         if let Some((content, content_type)) = self.read_text() {
-            if !content.is_empty() {
+            if !content.is_empty() && !is_self_write(&content) {
                 HISTORY.remove_by_content(&content);
                 HISTORY.add(content.clone(), content_type, None, None, None);
             }

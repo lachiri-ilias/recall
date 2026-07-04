@@ -1,7 +1,17 @@
 use crate::models::ClipboardItem;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::sync::{Mutex, MutexGuard};
+use std::{fs, path::PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
+
+/// Lock a mutex, recovering the guard even if a previous holder panicked while
+/// holding it (mutex poisoning). Our data stays consistent across a panic — the
+/// worst case is a partially updated Vec — so crashing every later caller with
+/// `.unwrap()` is far worse than reading slightly stale state. This keeps the
+/// app alive instead of turning one panic into a cascade of poisoned unwraps.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[derive(Serialize, Deserialize)]
 struct PersistedHistory {
@@ -37,8 +47,8 @@ impl History {
                 // Never hold `items` and `max_item` at the same time: `add()`
                 // takes them in the opposite order, so nesting them here would
                 // deadlock.
-                let max_history_item = *self.max_item.lock().unwrap();
-                let mut items = self.items.lock().unwrap();
+                let max_history_item = *lock(&self.max_item);
+                let mut items = lock(&self.items);
                 *items = persisted.items;
                 if items.len() > max_history_item {
                     items.truncate(max_history_item);
@@ -52,13 +62,13 @@ impl History {
         // never hold `app` and `items` at the same time. `save_to_disk` is
         // called while other code paths hold `items` and then reach for `app`;
         // taking the two locks in the opposite order here would deadlock.
-        let app = match self.app.lock().unwrap().as_ref() {
+        let app = match lock(&self.app).as_ref() {
             Some(app) => app.clone(),
             None => return,
         };
         let path = Self::history_path(&app);
         let data = {
-            let items = self.items.lock().unwrap();
+            let items = lock(&self.items);
             PersistedHistory {
                 items: items.clone(),
             }
@@ -70,16 +80,16 @@ impl History {
 
     pub fn set_app(&self, app: AppHandle) {
         self.load_from_disk(&app);
-        *self.app.lock().unwrap() = Some(app);
+        *lock(&self.app) = Some(app);
     }
 
     pub fn set_max_item(&self, max: usize) {
         {
-            let mut m = self.max_item.lock().unwrap();
+            let mut m = lock(&self.max_item);
             *m = max;
         }
         {
-            let mut items = self.items.lock().unwrap();
+            let mut items = lock(&self.items);
             if items.len() > max {
                 items.truncate(max);
             }
@@ -95,8 +105,8 @@ impl History {
         image_width: Option<u32>,
         image_height: Option<u32>,
     ) {
-        let max_history_item = *self.max_item.lock().unwrap();
-        let mut items = self.items.lock().unwrap();
+        let max_history_item = *lock(&self.max_item);
+        let mut items = lock(&self.items);
 
         if let Some(last) = items.first() {
             if last.content == content {
@@ -121,19 +131,19 @@ impl History {
         }
         drop(items);
 
-        if let Some(app) = self.app.lock().unwrap().as_ref() {
+        if let Some(app) = lock(&self.app).as_ref() {
             let _ = app.emit("new-clipboard-item", item);
         }
         self.save_to_disk();
     }
 
     pub fn get_all(&self) -> Vec<ClipboardItem> {
-        let items = self.items.lock().unwrap();
+        let items = lock(&self.items);
         items.clone()
     }
 
     pub fn promote_item(&self, id: uuid::Uuid) -> Option<ClipboardItem> {
-        let mut items = self.items.lock().unwrap();
+        let mut items = lock(&self.items);
         if let Some(item) = items.iter().position(|item| item.id == id) {
             let item = items.remove(item);
             items.insert(0, item.clone());
@@ -145,7 +155,7 @@ impl History {
     }
 
     pub fn remove_by_content(&self, content: &str) {
-        let mut items = self.items.lock().unwrap();
+        let mut items = lock(&self.items);
         if let Some(pos) = items.iter().position(|item| item.content == content) {
             items.remove(pos);
             drop(items);
