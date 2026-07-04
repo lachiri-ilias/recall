@@ -55,8 +55,7 @@ pub fn run() {
                     .on_menu_event(|app, event| match event.id().as_ref() {
                         "show_history" => {
                             if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
+                                commands::show_and_focus(&window);
                             }
                         }
                         "open_settings" => {
@@ -86,17 +85,20 @@ pub fn run() {
                 let _tray = tray_builder.build(app).expect("failed to build tray icon");
             }
 
-            // Register global shortcut from settings
+            // Register global shortcut from settings. Don't panic if it is
+            // already taken (e.g. another instance is running or the app was
+            // not shut down cleanly) — just log and keep running.
             let shortcut = setting.shortcut.clone();
-            let _ = app
+            if let Err(e) = app
                 .global_shortcut()
                 .on_shortcut(shortcut.as_str(), move |_, _, _| {
                     if let Some(window) = app_handle.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
+                        commands::show_and_focus(&window);
                     }
                 })
-                .expect("Failed to set up global shortcut handler");
+            {
+                eprintln!("Failed to register global shortcut '{shortcut}': {e}");
+            }
 
             Ok(())
         })

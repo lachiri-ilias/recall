@@ -34,3 +34,10 @@ base64 = "0.22"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
+
+# Linux-only: needed to present the window with a valid activation timestamp so
+# GNOME/Mutter's focus-stealing prevention lets the window actually take keyboard
+# focus when shown via the global shortcut (plain set_focus() is ignored).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+gdkx11 = "0.18"

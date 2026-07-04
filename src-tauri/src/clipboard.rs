@@ -1,7 +1,8 @@
-use crate::commands::HISTORY;
+use crate::commands::{HISTORY, IGNORE_NEXT_CLIPBOARD};
 use arboard::Clipboard;
 use base64::Engine;
 use clipboard_master::{CallbackResult, ClipboardHandler, Master};
+use std::sync::atomic::Ordering;
 use std::{io, thread};
 
 pub struct Handler {
@@ -39,6 +40,12 @@ impl Handler {
 
 impl ClipboardHandler for Handler {
     fn on_clipboard_change(&mut self) -> CallbackResult {
+        // If this change was caused by our own paste_item write, skip it so we
+        // don't re-add the pasted item as a duplicate history entry.
+        if IGNORE_NEXT_CLIPBOARD.swap(false, Ordering::SeqCst) {
+            return CallbackResult::Next;
+        }
+
         // First try image
         if let Ok(img) = self.clipboard.get_image() {
             let content = format!("[image {}x{}]", img.width, img.height);

@@ -3,7 +3,6 @@
     import {clipboard, type IClipboardItem} from "$lib/state";
     import {onMount} from "svelte";
     import {invoke} from "@tauri-apps/api/core";
-    import {hide} from "@tauri-apps/api/app";
 
     let selectedIndex = 0;
     $: clipboardItemList = derived([clipboard.order, clipboard.history, clipboard.searchQuery], ([$order, $history, $searchQuery]) => {
@@ -49,7 +48,7 @@
             await invoke('paste_item', {id: itemId});
             clipboard.promote(itemId);
         }
-        await hide();
+        await invoke('hide_window');
     }
 
 

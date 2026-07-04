@@ -3114,6 +3114,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clipboard-master",
+ "gdkx11",
+ "gtk",
  "lazy_static",
  "serde",
  "serde_json",

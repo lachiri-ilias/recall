@@ -33,9 +33,13 @@ impl History {
         let path = Self::history_path(app);
         if let Ok(bytes) = fs::read(&path) {
             if let Ok(persisted) = serde_json::from_slice::<PersistedHistory>(&bytes) {
+                // Read max_item first and release its lock, then lock items.
+                // Never hold `items` and `max_item` at the same time: `add()`
+                // takes them in the opposite order, so nesting them here would
+                // deadlock.
+                let max_history_item = *self.max_item.lock().unwrap();
                 let mut items = self.items.lock().unwrap();
                 *items = persisted.items;
-                let max_history_item = *self.max_item.lock().unwrap();
                 if items.len() > max_history_item {
                     items.truncate(max_history_item);
                 }
@@ -44,15 +48,23 @@ impl History {
     }
 
     fn save_to_disk(&self) {
-        if let Some(app) = self.app.lock().unwrap().as_ref() {
-            let path = Self::history_path(app);
+        // Clone the AppHandle and release the `app` lock immediately, so we
+        // never hold `app` and `items` at the same time. `save_to_disk` is
+        // called while other code paths hold `items` and then reach for `app`;
+        // taking the two locks in the opposite order here would deadlock.
+        let app = match self.app.lock().unwrap().as_ref() {
+            Some(app) => app.clone(),
+            None => return,
+        };
+        let path = Self::history_path(&app);
+        let data = {
             let items = self.items.lock().unwrap();
-            let data = PersistedHistory {
+            PersistedHistory {
                 items: items.clone(),
-            };
-            if let Ok(bytes) = serde_json::to_vec_pretty(&data) {
-                let _ = fs::write(path, bytes);
             }
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&data) {
+            let _ = fs::write(path, bytes);
         }
     }
 
